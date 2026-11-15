@@ -28,6 +28,10 @@ same `@name` and `@namespace` cause an error. With `overwriteDuplicates: true`, 
 overwrites all matching copies with the generated script. Removed entries and scripts with other
 names or namespaces remain unchanged.
 
+After script files are written successfully, sync metadata is created or its `lastModified`
+timestamp is updated. Existing identifiers and settings are preserved. Failed script writes do not
+create or update metadata.
+
 ```ts
 import userscriptLink from "jsr:@jeiea/unplugin-userscript-link/rolldown";
 

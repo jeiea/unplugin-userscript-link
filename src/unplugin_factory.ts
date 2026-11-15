@@ -5,7 +5,7 @@ import type { UnpluginFactory } from "unplugin";
 import { mainModuleKey } from "./bundle/internal.ts";
 import { bundle as bundleUserscript, getLinkResourceKeys } from "./bundle/mod.ts";
 import { collectUserscriptHeaders } from "./collect_userscript_headers.ts";
-import { SyncMap } from "./sync_map.ts";
+import { SyncMap, writeMetaJson } from "./sync_map.ts";
 
 /** Options for the userscript plugin. */
 export type UserscriptPluginOptions = {
@@ -28,11 +28,13 @@ export function unpluginFactory(
   let syncMap: SyncMap | null = null;
   let resolutionPromise: Promise<unknown> = Promise.resolve();
   const entryToHeadersMap = new Map<string, Promise<HeadersMap>>();
+  const syncMetadata = new Map<string, { metaPath: string; name: string }>();
 
   return {
     name: "unplugin-userscript-link",
     async buildStart() {
       entryToHeadersMap.clear();
+      syncMetadata.clear();
 
       if (options?.syncDirectory) {
         syncMap = await new SyncMap(options.syncDirectory).load({
@@ -82,18 +84,27 @@ export function unpluginFactory(
             }
 
             const syncs = syncMap.getOrCreate(mainHeader);
-            if (syncs) {
+            const name = mainHeader["@name"]?.[0];
+            if (syncs && name) {
               for (const sync of syncs) {
                 this.emitFile({
                   fileName: sync.path,
                   type: "asset",
                   source: chunk.code,
                 });
-                this.info(`[${new Date().toISOString()}] Sync to ${sync.path}`);
+                syncMetadata.set(sync.path, { metaPath: sync.metaPath, name });
               }
             }
           }
           this.info(`[${new Date().toISOString()}] Processed ${chunk.fileName}`);
+        }
+      },
+      async writeBundle(_options, bundle) {
+        for (const file of Object.values(bundle)) {
+          const sync = syncMetadata.get(file.fileName);
+          if (!sync) continue;
+          await writeMetaJson(sync.metaPath, sync.name);
+          this.info(`[${new Date().toISOString()}] Sync to ${file.fileName}`);
         }
       },
     } satisfies Partial<RolldownPlugin>,

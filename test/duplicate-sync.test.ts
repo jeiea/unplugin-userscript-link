@@ -1,4 +1,4 @@
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { build } from "rolldown";
 import userscriptPlugin from "../src/rolldown.ts";
@@ -45,7 +45,11 @@ Deno.test("Overwrite mode updates all matching copies without changing other scr
         const metadata = JSON.parse(
           await Deno.readTextFile(join(syncDirectory, `${record.uuid}.meta.json`)),
         );
-        assertEquals(metadata.options, record.options, `${record.uuid} options`);
+        if (shouldUpdate) assert(metadata.lastModified > 1, `${record.uuid} timestamp`);
+        assertEquals(metadata, {
+          ...record,
+          lastModified: shouldUpdate ? metadata.lastModified : 1,
+        }, `${record.uuid} metadata`);
       }
       assertEquals((await Array.fromAsync(Deno.readDir(syncDirectory))).length, records.length * 2);
     }

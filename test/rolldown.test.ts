@@ -1,4 +1,4 @@
-import { assertEquals } from "@std/assert/equals";
+import { assert, assertEquals } from "@std/assert";
 import { join, toFileUrl } from "@std/path";
 import { build, type OutputChunk } from "rolldown";
 import userscriptPlugin from "../src/rolldown.ts";
@@ -61,6 +61,84 @@ Deno.test({
   },
   sanitizeOps: false,
   sanitizeResources: false,
+});
+
+Deno.test({
+  name: "Repeated builds reuse a new script's identity and preserve its settings",
+  fn: async (test) => {
+    const tmp = await Deno.makeTempDir();
+    const input = join(tmp, "example.user.js");
+    const syncDirectory = join(tmp, "sync");
+
+    await Promise.all([
+      Deno.writeTextFile(
+        input,
+        `// ==UserScript==
+// @name         example
+// ==/UserScript==
+console.log("example");
+`,
+      ),
+      Deno.mkdir(syncDirectory),
+    ]);
+
+    try {
+      await test.step("when build", async (test) => {
+        await build({
+          input,
+          plugins: [userscriptPlugin({ syncDirectory })],
+          output: { dir: join(tmp, "dist"), format: "cjs" },
+        });
+
+        await test.step("it should create meta json with userscript", async () => {
+          const entries = [];
+          for await (const entry of Deno.readDir(syncDirectory)) {
+            entries.push(entry.name);
+          }
+
+          const scriptName = entries.find((name) => name.endsWith(".user.js"));
+          const metaName = entries.find((name) => name.endsWith(".meta.json"));
+
+          assert(scriptName);
+          assert(metaName);
+          assertEquals(metaName.replace(".meta.json", ""), scriptName.replace(".user.js", ""));
+
+          const meta = JSON.parse(await Deno.readTextFile(join(syncDirectory, metaName)));
+          assertEquals(meta.name, "example");
+          assertEquals(meta.uuid, metaName.replace(".meta.json", ""));
+          assert(meta.lastModified > 0);
+
+          const options = { enabled: false, custom: "preserved" };
+          await Deno.writeTextFile(
+            join(syncDirectory, metaName),
+            JSON.stringify({ ...meta, options, lastModified: 1 }),
+          );
+          await Deno.writeTextFile(
+            input,
+            (await Deno.readTextFile(input)).replace('"example"', '"updated"'),
+          );
+          const { output } = await build({
+            input,
+            plugins: [userscriptPlugin({ syncDirectory })],
+            output: { dir: join(tmp, "dist"), format: "cjs" },
+          });
+          assertEquals(
+            (await Array.fromAsync(Deno.readDir(syncDirectory))).map((file) => file.name).sort(),
+            entries.sort(),
+          );
+          assertEquals(
+            await Deno.readTextFile(join(syncDirectory, scriptName)),
+            output.find((file) => file.type === "chunk")!.code,
+          );
+          const updatedMeta = JSON.parse(await Deno.readTextFile(join(syncDirectory, metaName)));
+          assert(updatedMeta.lastModified > 1);
+          assertEquals(updatedMeta, { ...meta, options, lastModified: updatedMeta.lastModified });
+        });
+      });
+    } finally {
+      await Deno.remove(tmp, { recursive: true });
+    }
+  },
 });
 
 async function complexSetup(name: string) {
