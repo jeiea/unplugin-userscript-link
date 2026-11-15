@@ -42,7 +42,7 @@ Deno.test("Given sync directory containing an userscript", async (test) => {
     await test.step("it should return that", () => {
       assertEquals(
         pathMap,
-        new Map([[null, new Map([[name, { path, metaPath }]])]]),
+        new Map([[null, new Map([[name, [{ path, metaPath }]]])]]),
       );
     });
   });
@@ -63,7 +63,7 @@ Deno.test("Given sync directory containing an userscript having namespace", asyn
     await test.step("it should return that", () => {
       assertEquals(
         pathMap,
-        new Map([[namespace!, new Map([[name, { path, metaPath }]])]]),
+        new Map([[namespace!, new Map([[name, [{ path, metaPath }]]])]]),
       );
     });
   });
@@ -85,10 +85,10 @@ Deno.test("Given sync directory containing two different userscripts", async (te
       assertEquals(
         pathMap,
         new Map([
-          [null, new Map([[script1.name, { path: script1.path, metaPath: script1.metaPath }]])],
+          [null, new Map([[script1.name, [{ path: script1.path, metaPath: script1.metaPath }]]])],
           [
             script2.namespace,
-            new Map([[script2.name, { path: script2.path, metaPath: script2.metaPath }]]),
+            new Map([[script2.name, [{ path: script2.path, metaPath: script2.metaPath }]]]),
           ],
         ]),
       );
@@ -164,7 +164,7 @@ Deno.test("Given empty sync map", async (test) => {
 
 Deno.test("Given sync map containing userscript", async (test) => {
   const item = { path: "D:\\dav\\example.user.js", metaPath: "D:\\dav\\example.meta.json" };
-  const syncMap = new Map([[null, new Map([["example", item]])]]);
+  const syncMap = new Map([[null, new Map([["example", [item]]])]]);
 
   await test.step("when add same userscript", async (test) => {
     const path = getOrCreate(syncMap, {
@@ -173,7 +173,7 @@ Deno.test("Given sync map containing userscript", async (test) => {
     });
 
     await test.step("it should return existing path", () => {
-      assertEquals(path, item);
+      assertEquals(path, [item]);
     });
   });
 });
@@ -185,7 +185,7 @@ Deno.test("Given empty sync map", async (test) => {
     const { path, metaPath } = getOrCreate(syncMap, {
       metadata: { "@name": ["example"] },
       directory: join("D:", "dav"),
-    })!;
+    })![0]!;
 
     await test.step("it should add it", () => {
       assertEquals(syncMap.size, 1);
@@ -193,7 +193,7 @@ Deno.test("Given empty sync map", async (test) => {
     });
 
     await test.step("it should return it", () => {
-      const item = syncMap.get(null)!.get("example")!;
+      const item = syncMap.get(null)!.get("example")![0]!;
       assertEquals(path, item.path);
       assertEquals(metaPath, item.metaPath);
     });

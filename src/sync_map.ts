@@ -4,7 +4,9 @@ import { join } from "@std/path/join";
 import { resolve } from "@std/path/resolve";
 
 /** @internal */
-export type PathMap = Map<string | null, Map<string, { path: string; metaPath: string }>>;
+export type PathMap = Map<string | null, Map<string, { path: string; metaPath: string }[]>>;
+
+type SyncMapOptions = { overwriteDuplicates?: boolean };
 
 export class SyncMap {
   #directory: string;
@@ -14,8 +16,8 @@ export class SyncMap {
     this.#directory = tamperDavPath;
   }
 
-  load = async () => {
-    this.#namespaces = await getUserscriptMap(this.#directory);
+  load = async (options: SyncMapOptions = {}) => {
+    this.#namespaces = await getUserscriptMap(this.#directory, options);
     return this;
   };
 
@@ -24,8 +26,8 @@ export class SyncMap {
   };
 }
 
-/** @returns Map of namespace to map of name to path */
-export async function getUserscriptMap(path: string) {
+/** @returns Map of namespace to map of name to matching paths */
+export async function getUserscriptMap(path: string, options: SyncMapOptions = {}) {
   const paths = new Map() as PathMap;
 
   for await (const file of Deno.readDir(path)) {
@@ -57,14 +59,15 @@ export async function getUserscriptMap(path: string) {
     }
 
     const namespaceMap = getOrCreateNamespaceMap(paths, header);
-    if (namespaceMap.has(name)) {
+    const matches = namespaceMap.get(name);
+    if (matches && !options.overwriteDuplicates) {
       throw new Error(`Duplicate userscript name: ${name}`);
     }
 
-    namespaceMap.set(name, {
+    namespaceMap.set(name, [...(matches ?? []), {
       path: scriptPath,
       metaPath,
-    });
+    }]);
   }
 
   return paths;
@@ -86,8 +89,8 @@ export function getOrCreate(
       path: join(directory, `${uuid}.user.js`),
       metaPath: join(directory, `${uuid}.meta.json`),
     };
-    namespaceMap.set(name, item);
-    return item;
+    namespaceMap.set(name, [item]);
+    return [item];
   })();
 }
 
@@ -117,7 +120,7 @@ export async function writeMetaJson(metaPath: string, name: string) {
 function getOrCreateNamespaceMap(namespaces: PathMap, metadata: Metadata) {
   const namespace = metadata["@namespace"]?.[0] ?? null;
   return namespaces.get(namespace) ?? (() => {
-    const map = new Map<string, { path: string; metaPath: string }>();
+    const map = new Map<string, { path: string; metaPath: string }[]>();
     namespaces.set(namespace, map);
     return map;
   })();

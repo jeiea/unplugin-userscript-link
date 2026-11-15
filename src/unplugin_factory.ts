@@ -15,6 +15,8 @@ export type UserscriptPluginOptions = {
    * Outputs will be written to the directory as well.
    */
   syncDirectory?: string;
+  /** Overwrite every active copy with the same name and namespace. Defaults to false. */
+  overwriteDuplicates?: boolean;
 };
 
 type HeadersMap = Record<string, Metadata>;
@@ -33,7 +35,9 @@ export function unpluginFactory(
       entryToHeadersMap.clear();
 
       if (options?.syncDirectory) {
-        syncMap = await new SyncMap(options.syncDirectory).load();
+        syncMap = await new SyncMap(options.syncDirectory).load({
+          overwriteDuplicates: options.overwriteDuplicates,
+        });
       }
     },
 
@@ -77,14 +81,16 @@ export function unpluginFactory(
               throw new Error("Main module header not found.");
             }
 
-            const sync = syncMap.getOrCreate(mainHeader);
-            if (sync) {
-              this.emitFile({
-                fileName: sync.path,
-                type: "asset",
-                source: chunk.code,
-              });
-              this.info(`[${new Date().toISOString()}] Sync to ${sync.path}`);
+            const syncs = syncMap.getOrCreate(mainHeader);
+            if (syncs) {
+              for (const sync of syncs) {
+                this.emitFile({
+                  fileName: sync.path,
+                  type: "asset",
+                  source: chunk.code,
+                });
+                this.info(`[${new Date().toISOString()}] Sync to ${sync.path}`);
+              }
             }
           }
           this.info(`[${new Date().toISOString()}] Processed ${chunk.fileName}`);

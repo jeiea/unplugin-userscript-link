@@ -21,6 +21,22 @@ export default defineConfig([
 ]);
 ```
 
+## Sync options
+
+`syncDirectory` selects the TamperDAV sync directory. By default, duplicate active scripts with the
+same `@name` and `@namespace` cause an error. With `overwriteDuplicates: true`, each build
+overwrites all matching copies with the generated script. Removed entries and scripts with other
+names or namespaces remain unchanged.
+
+```ts
+import userscriptLink from "jsr:@jeiea/unplugin-userscript-link/rolldown";
+
+userscriptLink({
+  syncDirectory: Deno.env.get("OUTPUT_SYNC"),
+  overwriteDuplicates: true,
+});
+```
+
 ## Contributing
 
 For now it's for personal usage, opinions are welcome.
