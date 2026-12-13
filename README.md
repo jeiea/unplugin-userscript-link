@@ -8,34 +8,39 @@ Only supports rolldown for now.
 
 ```ts
 import userscriptLink from "jsr:@jeiea/unplugin-userscript-link/rolldown";
+import tamperdav from "jsr:@jeiea/unplugin-userscript-link/tamperdav";
 import { defineConfig } from "rolldown";
 
-const plugins = [
-  userscriptLink({ syncDirectory: Deno.env.get("OUTPUT_SYNC") }),
-  // If you want to use https imports,
-  (await import("@deno/vite-plugin")).default(),
-];
-export default defineConfig([
-  { input: "some-script-1.user.ts", plugins },
-  { input: "some-script-2.user.ts", plugins },
-]);
+export default defineConfig({
+  input: "example.user.ts",
+  output: { format: "cjs" },
+  plugins: [
+    userscriptLink(),
+    tamperdav.rolldown({ syncDirectory: Deno.env.get("OUTPUT_SYNC") }),
+    (await import("@deno/vite-plugin")).default(),
+  ],
+});
 ```
+
+Starting with 0.4.0, move sync options from `userscriptLink()` to `tamperdav.rolldown()`. Omit the
+latter to build without syncing. It also works independently with any Rolldown plugin that produces
+`.user.js` chunks with a userscript header. Sync runs after Rolldown writes the bundle.
 
 ## Sync options
 
-`syncDirectory` selects the TamperDAV sync directory. By default, duplicate active scripts with the
-same `@name` and `@namespace` cause an error. With `overwriteDuplicates: true`, each build
-overwrites all matching copies with the generated script. Removed entries and scripts with other
-names or namespaces remain unchanged.
+`syncDirectory` selects an existing TamperDAV sync directory. An empty or unset path disables sync.
+By default, duplicate active scripts with the same `@name` and `@namespace` cause an error. With
+`overwriteDuplicates: true`, each build overwrites all matching copies with the generated script.
+Removed entries and scripts with other names or namespaces remain unchanged.
 
 After script files are written successfully, sync metadata is created or its `lastModified`
 timestamp is updated. Existing identifiers and settings are preserved. Failed script writes do not
 create or update metadata.
 
 ```ts
-import userscriptLink from "jsr:@jeiea/unplugin-userscript-link/rolldown";
+import tamperdav from "jsr:@jeiea/unplugin-userscript-link/tamperdav";
 
-userscriptLink({
+tamperdav.rolldown({
   syncDirectory: Deno.env.get("OUTPUT_SYNC"),
   overwriteDuplicates: true,
 });

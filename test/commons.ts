@@ -1,10 +1,37 @@
-import { assertEquals } from "@std/assert/equals";
+import { assert, assertEquals } from "@std/assert";
 import { copy } from "@std/fs/copy";
 import { dirname, fromFileUrl, join, resolve } from "@std/path";
 import { FakeTime } from "@std/testing/time";
 import { install } from "@jeiea/mock-fetch";
 
 export const dataDirectory = resolve(dirname(fromFileUrl(import.meta.url)), "data");
+
+export async function setupSync(dir?: string) {
+  const directory = await Deno.makeTempDir({ dir });
+  const syncDirectory = join(directory, "sync");
+  await Deno.mkdir(syncDirectory);
+  return {
+    directory,
+    syncDirectory,
+    [Symbol.asyncDispose]: () => Deno.remove(directory, { recursive: true }),
+  };
+}
+
+export async function assertSynced(
+  directory: string,
+  { copies, code }: { copies: number; code: string },
+) {
+  const files = (await Array.fromAsync(Deno.readDir(directory))).map((entry) => entry.name);
+  const metadata = files.filter((name) => name.endsWith(".meta.json"));
+  assertEquals(metadata.length, copies);
+  assertEquals(files.length, copies * 2);
+  for (const name of metadata) {
+    const meta = JSON.parse(await Deno.readTextFile(join(directory, name)));
+    assertEquals(name, `${meta.uuid}.meta.json`);
+    assert(meta.lastModified > 1);
+    assertEquals(await Deno.readTextFile(join(directory, `${meta.uuid}.user.js`)), code);
+  }
+}
 
 export async function setup(projectName: string) {
   const time = new FakeTime("2023-09-01T01:02:03Z");

@@ -5,10 +5,10 @@
  */
 
 import { createUnplugin, type UnpluginInstance } from "unplugin";
-import { unpluginFactory, type UserscriptPluginOptions } from "./unplugin_factory.ts";
+import { unpluginFactory } from "./unplugin_factory.ts";
 
 /** Unplugin instance for userscripts. */
-const plugin: UnpluginInstance<UserscriptPluginOptions | undefined> = createUnplugin(
+const plugin: UnpluginInstance<void> = createUnplugin(
   unpluginFactory,
 );
 

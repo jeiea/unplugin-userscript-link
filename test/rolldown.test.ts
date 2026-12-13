@@ -1,8 +1,9 @@
 import { assert, assertEquals } from "@std/assert";
-import { join, toFileUrl } from "@std/path";
-import { build, type OutputChunk } from "rolldown";
+import { join, relative, toFileUrl } from "@std/path";
+import { build, type OutputChunk, rolldown } from "rolldown";
 import userscriptPlugin from "../src/rolldown.ts";
-import { assertDirectoryEquals, mockFetch, setup } from "./commons.ts";
+import tamperdav from "../src/tamperdav.ts";
+import { assertDirectoryEquals, assertSynced, mockFetch, setup, setupSync } from "./commons.ts";
 
 Deno.test({
   name: "Given example user script",
@@ -24,7 +25,10 @@ Deno.test({
           "file/example.user.tsx",
           join(tmpInput, "file/library1.user.js"),
         ],
-        plugins: [userscriptPlugin({ syncDirectory: join(tmpOutput, "sync") })],
+        plugins: [
+          userscriptPlugin(),
+          tamperdav.rolldown({ syncDirectory: join(tmpOutput, "sync") }),
+        ],
         output: { format: "cjs" },
       });
 
@@ -63,82 +67,99 @@ Deno.test({
   sanitizeResources: false,
 });
 
-Deno.test({
-  name: "Repeated builds reuse a new script's identity and preserve its settings",
-  fn: async (test) => {
-    const tmp = await Deno.makeTempDir();
-    const input = join(tmp, "example.user.js");
-    const syncDirectory = join(tmp, "sync");
+Deno.test("Sync ignores example headers inside script text", async () => {
+  await using project = await setupSync();
+  const { directory, syncDirectory } = project;
+  const input = join(directory, "sample.user.js");
+  const header = "// ==UserScript==\n// @name example\n// ==/UserScript==";
+  const original = join(syncDirectory, "existing.user.js");
+  await Deno.writeTextFile(original, header);
+  await Deno.writeTextFile(join(syncDirectory, "existing.meta.json"), '{"uuid":"existing"}');
+  await Deno.writeTextFile(input, "console.log(`\n" + header + "\n`);");
 
+  await build({
+    input,
+    plugins: [tamperdav.rolldown({ syncDirectory })],
+    output: { dir: join(directory, "dist") },
+  });
+  assertEquals(await Deno.readTextFile(original), header);
+});
+
+Deno.test("Standalone sync reuses one UUID for parallel outputs of the same build", async () => {
+  await using project = await setupSync();
+  const { directory, syncDirectory } = project;
+  const input = join(directory, "example.ts");
+  await Deno.writeTextFile(input, "console.log(1);");
+  const bundle = await rolldown({ input, plugins: [tamperdav.rolldown({ syncDirectory })] });
+  try {
+    const banner = "// ==UserScript==\n// @name example\n// ==/UserScript==";
     await Promise.all([
-      Deno.writeTextFile(
-        input,
-        `// ==UserScript==
-// @name         example
-// ==/UserScript==
-console.log("example");
-`,
-      ),
-      Deno.mkdir(syncDirectory),
+      bundle.write({ file: join(directory, "one.user.js"), banner }),
+      bundle.write({ file: join(directory, "two.user.js"), banner }),
     ]);
+    await assertSynced(syncDirectory, {
+      copies: 1,
+      code: await Deno.readTextFile(join(directory, "two.user.js")),
+    });
+  } finally {
+    await bundle.close();
+  }
+});
 
-    try {
-      await test.step("when build", async (test) => {
-        await build({
-          input,
-          plugins: [userscriptPlugin({ syncDirectory })],
-          output: { dir: join(tmp, "dist"), format: "cjs" },
-        });
+Deno.test("Standalone sync preserves identity and settings across builds", async () => {
+  await using project = await setupSync(Deno.cwd());
+  const { directory: tmp, syncDirectory } = project;
+  const input = join(tmp, "example.ts");
+  const buildOptions = {
+    input,
+    plugins: [tamperdav.rolldown({ syncDirectory: relative(Deno.cwd(), syncDirectory) })],
+    output: {
+      file: join(tmp, "dist", "example.user.js"),
+      banner: "// ==UserScript==\n// @name example\n// ==/UserScript==",
+    },
+  };
 
-        await test.step("it should create meta json with userscript", async () => {
-          const entries = [];
-          for await (const entry of Deno.readDir(syncDirectory)) {
-            entries.push(entry.name);
-          }
+  await Deno.writeTextFile(input, 'console.log("example");');
+  await build(buildOptions);
 
-          const scriptName = entries.find((name) => name.endsWith(".user.js"));
-          const metaName = entries.find((name) => name.endsWith(".meta.json"));
+  const entries = [];
+  for await (const entry of Deno.readDir(syncDirectory)) {
+    entries.push(entry.name);
+  }
 
-          assert(scriptName);
-          assert(metaName);
-          assertEquals(metaName.replace(".meta.json", ""), scriptName.replace(".user.js", ""));
+  const scriptName = entries.find((name) => name.endsWith(".user.js"));
+  const metaName = entries.find((name) => name.endsWith(".meta.json"));
 
-          const meta = JSON.parse(await Deno.readTextFile(join(syncDirectory, metaName)));
-          assertEquals(meta.name, "example");
-          assertEquals(meta.uuid, metaName.replace(".meta.json", ""));
-          assert(meta.lastModified > 0);
+  assert(scriptName);
+  assert(metaName);
+  assertEquals(metaName.replace(".meta.json", ""), scriptName.replace(".user.js", ""));
 
-          const options = { enabled: false, custom: "preserved" };
-          await Deno.writeTextFile(
-            join(syncDirectory, metaName),
-            JSON.stringify({ ...meta, options, lastModified: 1 }),
-          );
-          await Deno.writeTextFile(
-            input,
-            (await Deno.readTextFile(input)).replace('"example"', '"updated"'),
-          );
-          const { output } = await build({
-            input,
-            plugins: [userscriptPlugin({ syncDirectory })],
-            output: { dir: join(tmp, "dist"), format: "cjs" },
-          });
-          assertEquals(
-            (await Array.fromAsync(Deno.readDir(syncDirectory))).map((file) => file.name).sort(),
-            entries.sort(),
-          );
-          assertEquals(
-            await Deno.readTextFile(join(syncDirectory, scriptName)),
-            output.find((file) => file.type === "chunk")!.code,
-          );
-          const updatedMeta = JSON.parse(await Deno.readTextFile(join(syncDirectory, metaName)));
-          assert(updatedMeta.lastModified > 1);
-          assertEquals(updatedMeta, { ...meta, options, lastModified: updatedMeta.lastModified });
-        });
-      });
-    } finally {
-      await Deno.remove(tmp, { recursive: true });
-    }
-  },
+  const meta = JSON.parse(await Deno.readTextFile(join(syncDirectory, metaName)));
+  assertEquals(meta.name, "example");
+  assertEquals(meta.uuid, metaName.replace(".meta.json", ""));
+  assert(meta.lastModified > 0);
+
+  const options = { enabled: false, custom: "preserved" };
+  await Deno.writeTextFile(
+    join(syncDirectory, metaName),
+    JSON.stringify({ ...meta, options, lastModified: 1 }),
+  );
+  await Deno.writeTextFile(
+    input,
+    (await Deno.readTextFile(input)).replace('"example"', '"updated"'),
+  );
+  const { output } = await build(buildOptions);
+  assertEquals(
+    (await Array.fromAsync(Deno.readDir(syncDirectory))).map((file) => file.name).sort(),
+    entries.sort(),
+  );
+  assertEquals(
+    await Deno.readTextFile(join(syncDirectory, scriptName)),
+    output.find((file) => file.type === "chunk")!.code,
+  );
+  const updatedMeta = JSON.parse(await Deno.readTextFile(join(syncDirectory, metaName)));
+  assert(updatedMeta.lastModified > 1);
+  assertEquals(updatedMeta, { ...meta, options, lastModified: updatedMeta.lastModified });
 });
 
 async function complexSetup(name: string) {

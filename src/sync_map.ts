@@ -1,34 +1,34 @@
-import { extract, type Metadata } from "@jeiea/userscript-metadata";
+import { extract } from "@jeiea/userscript-metadata";
 import { basename } from "@std/path/basename";
 import { join } from "@std/path/join";
 import { resolve } from "@std/path/resolve";
 
+type Target = { path: string; metaPath: string };
+type Targets = [Target, ...Target[]];
+
 /** @internal */
-export type PathMap = Map<string | null, Map<string, { path: string; metaPath: string }[]>>;
+export type PathMap = Map<string | null, Map<string, Targets>>;
 
 type SyncMapOptions = { overwriteDuplicates?: boolean };
 
-export class SyncMap {
-  #directory: string;
-  #namespaces = new Map() as PathMap;
+type Identity = { name: string; namespace: string | null };
 
-  constructor(tamperDavPath: string) {
-    this.#directory = tamperDavPath;
+export function readIdentity(script: string): Identity | undefined {
+  const preamble =
+    /\s*(?:(\/\/.*(?:\r?\n\/\/.*)*)|\/\*[\s\S]*?\*\/|^#!.*|(?:"use [\w -]+"|'use [\w -]+')\s*;?)/gy;
+  for (const [, comments] of script.matchAll(preamble)) {
+    if (!comments) continue;
+    const header = extract(comments);
+    if (!header) continue;
+    const name = header["@name"]?.[0];
+    if (name) return { name, namespace: header["@namespace"]?.[0] ?? null };
+    return;
   }
-
-  load = async (options: SyncMapOptions = {}) => {
-    this.#namespaces = await getUserscriptMap(this.#directory, options);
-    return this;
-  };
-
-  getOrCreate = (metadata: Metadata) => {
-    return getOrCreate(this.#namespaces, { metadata, directory: this.#directory });
-  };
 }
 
 /** @returns Map of namespace to map of name to matching paths */
 export async function getUserscriptMap(path: string, options: SyncMapOptions = {}) {
-  const paths = new Map() as PathMap;
+  const paths: PathMap = new Map();
 
   for await (const file of Deno.readDir(path)) {
     if (!file.isFile || !file.name.endsWith(".meta.json")) {
@@ -37,37 +37,33 @@ export async function getUserscriptMap(path: string, options: SyncMapOptions = {
 
     const metaPath = resolve(path, file.name);
     const json = await Deno.readTextFile(metaPath);
-    const meta = JSON.parse(json);
-    if (meta?.options?.removed) {
-      continue;
-    }
-
-    const scriptPath = resolve(path, meta.uuid.replace(/$/, ".user.js"));
-    let script = "";
+    const uuid = activeUuid(json, metaPath);
+    if (!uuid) continue;
+    const scriptPath = resolve(path, `${uuid}.user.js`);
+    let script: string;
     try {
+      if ((await Deno.lstat(scriptPath)).isSymlink) {
+        throw new Error(`Refusing to sync through a symbolic link: ${scriptPath}`);
+      }
       script = await Deno.readTextFile(scriptPath);
     } catch (error) {
-      if (error instanceof Deno.errors.NotFound) {
-        continue;
-      }
+      if (error instanceof Deno.errors.NotFound) continue;
+      throw error;
     }
 
-    const header = extract(script);
-    const name = header?.["@name"]?.[0];
-    if (!name) {
-      continue;
-    }
+    const identity = readIdentity(script);
+    if (!identity) continue;
 
-    const namespaceMap = getOrCreateNamespaceMap(paths, header);
+    const { name, namespace } = identity;
+    const namespaceMap = getOrCreateNamespaceMap(paths, namespace);
     const matches = namespaceMap.get(name);
     if (matches && !options.overwriteDuplicates) {
       throw new Error(`Duplicate userscript name: ${name}`);
     }
 
-    namespaceMap.set(name, [...(matches ?? []), {
-      path: scriptPath,
-      metaPath,
-    }]);
+    const target = { path: scriptPath, metaPath };
+    if (matches) matches.push(target);
+    else namespaceMap.set(name, [target]);
   }
 
   return paths;
@@ -75,53 +71,63 @@ export async function getUserscriptMap(path: string, options: SyncMapOptions = {
 
 export function getOrCreate(
   pathMap: PathMap,
-  { metadata, directory }: { metadata: Metadata; directory: string },
+  { name, namespace, directory }: Identity & { directory: string },
 ) {
-  const name = metadata["@name"]?.[0];
-  if (!name) {
-    return null;
-  }
+  const namespaceMap = getOrCreateNamespaceMap(pathMap, namespace);
+  const existing = namespaceMap.get(name);
+  if (existing) return existing;
 
-  const namespaceMap = getOrCreateNamespaceMap(pathMap, metadata);
-  return namespaceMap?.get(name) ?? (() => {
-    const uuid = crypto.randomUUID();
-    const item = {
-      path: join(directory, `${uuid}.user.js`),
-      metaPath: join(directory, `${uuid}.meta.json`),
-    };
-    namespaceMap.set(name, [item]);
-    return [item];
-  })();
+  const uuid = crypto.randomUUID();
+  const paths: Targets = [{
+    path: join(directory, `${uuid}.user.js`),
+    metaPath: join(directory, `${uuid}.meta.json`),
+  }];
+  namespaceMap.set(name, paths);
+  return paths;
 }
 
-// If user removed userscript, tampermonkey add options.removed: Date.now() into meta.json.
-// So it overwrite meta.json always to reset this.
 export async function writeMetaJson(metaPath: string, name: string) {
-  try {
-    const json = await Deno.readTextFile(metaPath);
-    const meta = JSON.parse(json);
-    meta.lastModified = Date.now();
-    await Deno.writeTextFile(metaPath, JSON.stringify(meta));
-  } catch (error) {
-    if (error instanceof Deno.errors.NotFound) {
-      await Deno.writeTextFile(
-        metaPath,
-        JSON.stringify({
-          uuid: basename(metaPath, ".meta.json"),
-          name,
-          options: {},
-          lastModified: Date.now(),
-        }),
-      );
-    }
-  }
+  const json = await Deno.readTextFile(metaPath).catch((error) => {
+    if (error instanceof Deno.errors.NotFound) return null;
+    throw error;
+  });
+  const meta = json === null
+    ? { uuid: basename(metaPath, ".meta.json"), name, options: {} }
+    : parseMetadata(json, metaPath);
+  await Deno.writeTextFile(metaPath, JSON.stringify({ ...meta, lastModified: Date.now() }));
 }
 
-function getOrCreateNamespaceMap(namespaces: PathMap, metadata: Metadata) {
-  const namespace = metadata["@namespace"]?.[0] ?? null;
-  return namespaces.get(namespace) ?? (() => {
-    const map = new Map<string, { path: string; metaPath: string }[]>();
-    namespaces.set(namespace, map);
-    return map;
-  })();
+function activeUuid(json: string, metaPath: string) {
+  const meta = parseMetadata(json, metaPath);
+  if (isRemoved(meta)) return;
+
+  const uuid = "uuid" in meta ? meta.uuid : undefined;
+  if (typeof uuid !== "string" || !uuid || /[\\/:]/.test(uuid)) {
+    throw new Error(`Invalid TamperDAV UUID in ${metaPath}`);
+  }
+  return uuid;
+}
+
+function parseMetadata(json: string, path: string) {
+  const value: unknown = JSON.parse(json);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`Invalid TamperDAV metadata in ${path}`);
+  }
+  return value;
+}
+
+function isRemoved(meta: object) {
+  if (!("options" in meta)) return false;
+  const { options } = meta;
+  return typeof options === "object" && options !== null && "removed" in options &&
+    Boolean(options.removed);
+}
+
+function getOrCreateNamespaceMap(namespaces: PathMap, namespace: string | null) {
+  const existing = namespaces.get(namespace);
+  if (existing) return existing;
+
+  const map = new Map<string, Targets>();
+  namespaces.set(namespace, map);
+  return map;
 }

@@ -4,10 +4,10 @@
 
 import type { RolldownPluginOption } from "rolldown";
 import { createRolldownPlugin } from "unplugin";
-import { unpluginFactory, type UserscriptPluginOptions } from "./unplugin_factory.ts";
+import { unpluginFactory } from "./unplugin_factory.ts";
 
 /** Rolldown plugin for userscripts. */
-const plugin: (options?: UserscriptPluginOptions) => RolldownPluginOption = createRolldownPlugin(
+const plugin: () => RolldownPluginOption = createRolldownPlugin(
   unpluginFactory,
 );
 

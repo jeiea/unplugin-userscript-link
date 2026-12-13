@@ -3,7 +3,8 @@
   "version": "0.3.0",
   "exports": {
     ".": "./src/unplugin.ts",
-    "./rolldown": "./src/rolldown.ts"
+    "./rolldown": "./src/rolldown.ts",
+    "./tamperdav": "./src/tamperdav.ts"
   },
   "tasks": {
     "hooks:install": "deno run --allow-read=deno.json,.git/hooks/ --allow-write=.git/hooks/ jsr:@hongminhee/deno-task-hooks",
